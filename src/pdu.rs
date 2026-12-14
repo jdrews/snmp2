@@ -179,9 +179,22 @@ impl Buf {
         self.push_byte(snmp::TYPE_OPAQUE);
     }
 
-    #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
     pub fn push_counter64(&mut self, n: u64) {
-        let len = self.push_i64(n as i64);
+        // Minimal unsigned form: strip leading zero octets, then add a
+        // single 0x00 sign octet when the high bit is set (BER integers
+        // are signed; Counter64 is not — encoding through push_i64 emits
+        // a negative number for values >= 2^63).
+        let be = n.to_be_bytes();
+        let mut start = 0usize;
+        while start < 7 && be[start] == 0 {
+            start += 1;
+        }
+        let need_sign = be[start] & 0x80 != 0;
+        let len = (8 - start) + usize::from(need_sign);
+        self.push_chunk(&be[start..]);
+        if need_sign {
+            self.push_byte(0x00);
+        }
         self.push_length(len);
         self.push_byte(snmp::TYPE_COUNTER64);
     }

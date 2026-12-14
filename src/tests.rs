@@ -371,3 +371,52 @@ fn test_v3_pdu_to_bytes() {
     assert_eq!(pdu2.req_id, 12345);
     assert_eq!(pdu2.version().unwrap(), Version::V3);
 }
+
+#[test]
+fn test_counter64_above_i64_max_decodes() {
+    // 15636900873813563248 > i64::MAX: BER encodes it as 9 content octets
+    // with a leading 0x00 sign byte. The signed decode path rejected it
+    // (AsnIntOverflow), and the varbind iterator silently dropped the
+    // rest of the response — truncating bulk walks at the padding.
+    const RAW: &[u8] = &[
+        0x30, 0x18, // SEQUENCE, length 24
+        0x06, 0x0b, // OBJECT IDENTIFIER, length 11
+        0x2b, 0x06, 0x01, 0x02, 0x01, 0x1f, 0x01, 0x01, 0x0a, 0x01,
+        0x01, // OID: 1.3.6.1.2.1.31.1.1.1.10.1
+        0x46, 0x09, // Counter64, length 9
+        0x00, 0xd9, 0x01, 0x6e, 0x7f, 0x33, 0xa7, 0x17, 0x70,
+    ];
+    let mut varbinds = Varbinds::from_bytes(RAW);
+    let (oid, value) = varbinds.next().expect("9-byte Counter64 parses");
+    assert_eq!(oid.to_string(), "1.3.6.1.2.1.31.1.1.10.1.1");
+    match value {
+        Value::Counter64(v) => assert_eq!(v, 15636900873813563248),
+        other => panic!("expected Counter64, got {other:?}"),
+    }
+}
+
+#[test]
+fn test_counter64_roundtrip() {
+    use crate::pdu::Buf;
+
+    for v in [
+        0u64,
+        1,
+        127,
+        128,
+        u32::MAX as u64,
+        i64::MAX as u64,
+        15636900873813563248,
+        u64::MAX,
+    ] {
+        let mut buf = Buf::default();
+        buf.push_counter64(v);
+        let mut reader = AsnReader::from_bytes(&buf);
+        assert_eq!(
+            reader.read_snmp_counter64().unwrap(),
+            v,
+            "Counter64 roundtrip failed for {v}"
+        );
+    }
+}
+

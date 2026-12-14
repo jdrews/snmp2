@@ -231,9 +231,23 @@ impl<'a> AsnReader<'a> {
         self.read_i64_type(snmp::TYPE_TIMETICKS).map(|v| v as u32)
     }
 
-    #[allow(clippy::cast_sign_loss)]
     pub fn read_snmp_counter64(&mut self) -> Result<u64> {
-        self.read_i64_type(snmp::TYPE_COUNTER64).map(|v| v as u64)
+        // Counter64 is unsigned (RFC 2578): values >= 2^63 are BER-encoded
+        // as 9 content octets with a leading 0x00 sign byte, which decode
+        // via the signed path as AsnIntOverflow. Decode unsigned instead —
+        // a 9-byte form with any other leading byte is not a minimal
+        // non-negative encoding and stays an overflow.
+        let ident = self.read_byte()?;
+        if ident != snmp::TYPE_COUNTER64 {
+            return Err(Error::AsnWrongType);
+        }
+        let val_len = self.read_length()?;
+        if val_len > self.inner.len() {
+            return Err(Error::AsnInvalidLen);
+        }
+        let (val, remaining) = self.inner.split_at(val_len);
+        self.inner = remaining;
+        decode_u64(val)
     }
 
     pub fn read_snmp_opaque(&mut self) -> Result<&'a [u8]> {
@@ -267,4 +281,24 @@ fn decode_i64(i: &[u8]) -> Result<i64> {
         ret = (ret << shift_amount) >> shift_amount;
     }
     Ok(ret)
+}
+
+fn decode_u64(i: &[u8]) -> Result<u64> {
+    if i.is_empty() {
+        return Err(Error::AsnIntOverflow);
+    }
+    // Non-negative BER integer: leading 0x00 sign bytes are stripped, so a
+    // conforming Counter64 is 1..=8 octets, or 9 octets when the value's
+    // high bit is set (0x00 sign byte + 8 data octets).
+    let mut bytes = [0u8; 8];
+    match i.len() {
+        1..=8 => {
+            bytes[(8 - i.len())..].copy_from_slice(i);
+        }
+        9 if i[0] == 0 => {
+            bytes.copy_from_slice(&i[1..9]);
+        }
+        _ => return Err(Error::AsnIntOverflow),
+    }
+    Ok(u64::from_be_bytes(bytes))
 }
